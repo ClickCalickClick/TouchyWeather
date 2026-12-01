@@ -112,9 +112,9 @@ module.exports = async (req, res) => {
 
   const id = typeof body.id === 'string' ? body.id.trim() : '';
   // Which client sent this: 'face' (watch face), 'app' (Pebble watch app), or
-  // 'mac' (TouchyWeather for Mac). Older app builds send no variant, so
+  // 'mac' (TouchyWeather for Mac), 'x4' (the Xteink X4 InkApp). Older app builds send no variant, so
   // anything missing/unknown defaults to 'app' for backward compatibility.
-  const KNOWN_VARIANTS = ['app', 'face', 'mac'];
+  const KNOWN_VARIANTS = ['app', 'face', 'mac', 'x4'];
   const variant = KNOWN_VARIANTS.indexOf(body.variant) >= 0 ? body.variant : 'app';
   if (!id) {
     // Nothing to count without an id; ack so the client doesn't retry forever.
