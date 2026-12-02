@@ -98,6 +98,7 @@ module.exports = async (req, res) => {
     app: await byVariant('app'),
     face: await byVariant('face'),
     mac: await byVariant('mac'),
+    x4: await byVariant('x4'),
   };
 
   // Trailing 14-day DAU trend.
@@ -189,19 +190,20 @@ function bars(trend) {
 }
 
 function variantTable(v) {
-  // Three platforms now: App (Pebble watch app), Face (watch face), Mac
-  // (TouchyWeather for Mac). Columns are counts + the cross-platform total;
+  // Four platforms now: App (Pebble watch app), Face (watch face), Mac
+  // (TouchyWeather for Mac), X4 (the Xteink X4 InkApp). Columns are counts + the cross-platform total;
   // note the total can be less than the column sum since one anonymized user
   // may appear on more than one platform (each variant set is deduped, but a
   // user active on both app and mac counts once in the combined 'users:*' set).
-  const app = v.app, face = v.face, mac = v.mac || { dau: 0, wau: 0, mau: 0, yau: 0 };
+  const zero = { dau: 0, wau: 0, mau: 0, yau: 0 };
+  const app = v.app, face = v.face, mac = v.mac || zero, x4 = v.x4 || zero;
   function row(label, key) {
-    const a = app[key], f = face[key], m = mac[key], tot = a + f + m;
+    const a = app[key], f = face[key], m = mac[key], x = x4[key], tot = a + f + m + x;
     return '<tr><td>' + label + '</td><td>' + a + '</td><td>' + f +
-      '</td><td>' + m + '</td><td>' + tot + '</td></tr>';
+      '</td><td>' + m + '</td><td>' + x + '</td><td>' + tot + '</td></tr>';
   }
   return '<table class="vt"><thead><tr>' +
-    '<th></th><th>App</th><th>Face</th><th>Mac</th><th>Sum</th>' +
+    '<th></th><th>App</th><th>Face</th><th>Mac</th><th>X4</th><th>Sum</th>' +
     '</tr></thead><tbody>' +
     row('Daily', 'dau') + row('Weekly', 'wau') +
     row('Monthly', 'mau') + row('Yearly', 'yau') +
@@ -248,7 +250,7 @@ function renderHtml(d) {
 '<div class="card"><div class="n">' + h.mau + '</div><div class="l">Monthly</div></div>' +
 '<div class="card"><div class="n">' + h.yau + '</div><div class="l">Yearly</div></div>' +
 '</div>' +
-'<h2>App vs Face vs Mac — active users</h2>' + variantTable(d.variants) +
+'<h2>App vs Face vs Mac vs X4 — active users</h2>' + variantTable(d.variants) +
 '<h2>Daily active users — last 14 days</h2><div class="chart">' + bars(d.dailyTrend) + '</div>' +
 '<h2>Weekly active users — last 8 weeks</h2><div class="chart">' + bars(d.weeklyTrend) + '</div>' +
 '<h2>Monthly active users — last 6 months</h2><div class="chart">' + bars(d.monthlyTrend) + '</div>' +
