@@ -13,6 +13,7 @@
 // everywhere else in the app; the glance is text, so it needs this table.
 static const char *const s_cond_labels[] = {
   "Sunny", "Partly Cloudy", "Cloudy", "Rain", "Snow", "Storm", "Fog",
+  "Clear", "Partly Cloudy",
 };
 #define COND_LABEL_COUNT ((int)(sizeof(s_cond_labels) / sizeof(s_cond_labels[0])))
 

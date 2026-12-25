@@ -9,6 +9,13 @@ typedef enum {
   COND_SNOW = 4,
   COND_STORM = 5,
   COND_FOG = 6,
+  // Night twins of SUNNY / PARTLY_CLOUDY: same sky, drawn with a moon. Only the
+  // phone picks them (index.js nightCond), and only for the current reading and
+  // the 6 Hours rows; days_cond describes a whole day and never carries one.
+  // They are condition VALUES rather than a separate is-night flag so they need
+  // no new message key, no WeatherData field and no cache-layout bump.
+  COND_CLEAR_NIGHT = 7,
+  COND_PARTLY_CLOUDY_NIGHT = 8,
 } WeatherCondition;
 
 typedef enum {
