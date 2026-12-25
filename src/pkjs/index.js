@@ -3,6 +3,7 @@
 
 var Clay = require('@rebble/clay');
 var clayConfig = require('./config');
+var aqi = require('./aqi');
 
 // Runs inside the Clay config page (serialized with toSource — must be
 // closure-free, ES5). Greys out everything that only applies while
@@ -507,7 +508,9 @@ function fetchWeather(lat, lon) {
     '?latitude=' + lat + '&longitude=' + lon +
     // Always request pollen fields. CAMS covers Europe; outside that
     // region the fields return null and we fall back to Google.
-    '&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,grass_pollen,birch_pollen,alder_pollen,ragweed_pollen,mugwort_pollen,olive_pollen' +
+    '&current=us_aqi,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide,pm2_5,pm10,ozone,nitrogen_dioxide,grass_pollen,birch_pollen,alder_pollen,ragweed_pollen,mugwort_pollen,olive_pollen' +
+    // Past 12 hours of particulates for the NowCast AQI (aqi.js).
+    '&hourly=pm2_5,pm10&past_hours=12&forecast_hours=1' +
     '&timezone=auto';
 
   // Resolve the city name first (best-effort), then fetch weather so the
@@ -588,7 +591,8 @@ function fetchWeather(lat, lon) {
         // is available — the pill is driven by measurable amount, not POP,
         // so it agrees with the 6 Hours card's droplets.
         if (aqd && aqd.current) {
-          msg.AQI = Math.round(aqd.current.us_aqi || 0);
+          var aqiNow = aqi.currentAqi(aqd);
+          if (aqiNow !== null) msg.AQI = aqiNow;
           // Phase 4 AIR DETAIL breakdown — pollutant concentrations (µg/m³).
           // Open-Meteo names ozone/nitrogen_dioxide; we shorten to O3/NO2.
           msg.PM25 = Math.round(aqd.current.pm2_5 || 0);
