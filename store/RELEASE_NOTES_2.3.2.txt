@@ -1,0 +1,9 @@
+After updating, open the Pebble app on your phone and allow the permissions TouchyWeather asks for. The new Pebble permission system resets them with this update, and weather can't load without location and forecast access. If pollen or your town name is missing at first, press SELECT on the main card a minute after allowing them.
+
+What's fixed:
+- Weather no longer gets stuck when one of the online services is slow or down.
+- Air quality now follows current conditions instead of a 24-hour average, so smoke shows up much sooner.
+- Clear nights show a moon instead of a sun.
+- Touch & Go messages now match the actual sky and time of day.
+- Big Mode shows your location name when "Show location" is on.
+- If your location isn't available, the app no longer shows San Francisco's weather.
