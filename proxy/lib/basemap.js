@@ -136,7 +136,8 @@ function placeLabels(places, w, h) {
     const x = Math.max(2, Math.min(w - 2 - tw, p.x - tw / 2));
     // Centred on the place, or else just above or below it, which is what
     // keeps the name of the town the user is standing in off the crosshair.
-    for (const cy of [p.y, p.y - size - 3, p.y + size + 3]) {
+    const shift = CROSSHAIR_CLEARANCE + size / 2 + 2; // clears it from dead centre
+    for (const cy of [p.y, p.y - shift, p.y + shift]) {
       const top = Math.max(1, cy - size / 2);
       const box = { x: x - LABEL_GAP, y: top - 1, w: tw + 2 * LABEL_GAP, h: size + 2 };
       if (taken.some((t) => overlaps(box, t))) continue;

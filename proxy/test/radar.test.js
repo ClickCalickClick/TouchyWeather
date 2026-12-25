@@ -66,13 +66,13 @@ function vectorTile(layers) {
 // Every map tile is the same: water on its right half, a motorway across it and
 // a city with the given name. The rendered window is centred on a tile corner,
 // so it shows the outer 80 px of four of them.
-function mapTile(name = 'Springfield') {
+function mapTile(name = 'Springfield', cls = 'city', point = [640, 400]) {
   return vectorTile({
     water: [{ type: 3, props: { class: 'lake' },
       points: [[2048, 0], [4096, 0], [4096, 4096], [2048, 4096]] }],
     transportation: [{ type: 2, props: { class: 'motorway' },
       points: [[0, 1000], [4096, 1000]] }],
-    place: [{ type: 1, props: { class: 'city', rank: 1, name }, points: [[640, 400]] }],
+    place: [{ type: 1, props: { class: cls, rank: 1, name }, points: [point] }],
   });
 }
 const EMPTY_MAP = vectorTile({});
@@ -137,6 +137,16 @@ test('a name the font cannot draw is left out', async () => {
   const { status, body } = await render({ map: mapTile('東京'), rad: CLEAR_RADAR });
   assert.strictEqual(status, 200);
   assert.strictEqual(count(body, LABEL), 0);
+});
+
+test('the place at the very centre keeps its name, clear of the crosshair', async () => {
+  for (const cls of ['city', 'town', 'village']) {
+    const { body } = await render({ map: mapTile('Springfield', cls, [0, 0]), rad: CLEAR_RADAR });
+    assert.ok(count(body, LABEL) > 50, `${cls} name is missing`);
+    for (let y = 72; y < 88; y++) {
+      for (let x = 72; x < 88; x++) assert.notStrictEqual(at(body, x, y), LABEL);
+    }
+  }
 });
 
 test('a missing map still shows the radar, but is not cached', async () => {
