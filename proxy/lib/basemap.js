@@ -9,7 +9,6 @@
 // (land, water, roads) below, the place names and map credit above.
 
 const fs = require('fs');
-const path = require('path');
 const sharp = require('sharp');
 const Protobuf = require('pbf');
 const { VectorTile } = require('@mapbox/vector-tile');
@@ -43,7 +42,7 @@ const CREDIT_H = 11;
 
 // Text is drawn as outlines because the serverless runtime has no fonts.
 const font = opentype.parse(toArrayBuffer(
-  fs.readFileSync(path.join(__dirname, '..', 'fonts', 'Inter-SemiBold.ttf'))));
+  fs.readFileSync(require.resolve('@expo-google-fonts/inter/600SemiBold/Inter_600SemiBold.ttf'))));
 
 function toArrayBuffer(buf) {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);

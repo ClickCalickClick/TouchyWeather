@@ -2,7 +2,7 @@
   "version": 2,
   "functions": {
     "api/radar.js": {
-      "includeFiles": "fonts/**",
+      "includeFiles": "node_modules/@expo-google-fonts/inter/600SemiBold/Inter_600SemiBold.ttf",
       "memory": 512,
       "maxDuration": 10
     },
