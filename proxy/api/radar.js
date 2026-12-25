@@ -1,13 +1,12 @@
 // TouchyWeather Radar Proxy — Vercel serverless function.
 //
 // Returns a 160x160 raw Pebble 8-bit pixel buffer (25,600 bytes) for the
-// requested lat/lon, with a high-detail Carto Voyager basemap composited
-// under the latest RainViewer radar frame.
+// requested lat/lon: a background map (lib/basemap.js) with the latest
+// RainViewer radar frame drawn between its geometry and its place names.
 //
-// The basemap is rendered at BASE_ZOOM (high detail: roads, coastlines,
-// labels) and the radar overlay (RainViewer caps at z=7 for 256px tiles)
-// is fetched at RADAR_ZOOM and upsampled RADAR_SCALE× with cubic
-// resampling to align pixel-for-pixel.
+// The map is drawn at BASE_ZOOM. The radar overlay (RainViewer caps at z=7
+// for 256px tiles) is fetched at RADAR_ZOOM and upsampled RADAR_SCALE× with
+// cubic resampling to align pixel-for-pixel.
 //
 // Pebble 8-bit format per pixel: 0b11RRGGBB (R/G/B each 2 bits).
 //
@@ -19,35 +18,21 @@
 //
 // Response headers:
 //   X-Radar-Time: unix seconds of the radar frame used
-//   Cache-Control: public, max-age=300
+//   Cache-Control: public, max-age=300 (no-store if part of the map is missing)
 
 const sharp = require('sharp');
+const { drawBasemap } = require('../lib/basemap.js');
 
 const TILE_SIZE = 256;
-const BASE_ZOOM = 9;     // high-detail basemap (~30 mi / 50 km wide window)
+const BASE_ZOOM = 9;     // ~30 mi / 50 km wide window
 const RADAR_ZOOM = 7;    // RainViewer 256px max
 const RADAR_SCALE = 1 << (BASE_ZOOM - RADAR_ZOOM); // 4
 
 const OUT_W = 160;
 const OUT_H = 160;
 
-// Backgrounds for makeLayer. Basemap canvas opaque earthtone so missing
-// tiles look neutral; radar canvas fully transparent so non-precip areas
-// don't cover the basemap below.
-const BASE_BG = { r: 220, g: 220, b: 220, alpha: 1 };
+// Fully transparent, so areas without rain don't cover the map below.
 const TRANSPARENT_BG = { r: 0, g: 0, b: 0, alpha: 0 };
-
-// Carto Voyager raster tiles (CC-BY OpenStreetMap).
-// voyager_nolabels  — roads, water, terrain without any text labels.
-// voyager_only_labels — just the city/road label overlay, transparent BG.
-// Splitting them lets us sandwich the radar between map geometry and
-// labels so text is always legible regardless of precipitation intensity.
-function basemapUrl(z, x, y) {
-  return `https://a.basemaps.cartocdn.com/rastertiles/voyager_nolabels/${z}/${x}/${y}.png`;
-}
-function labelsUrl(z, x, y) {
-  return `https://a.basemaps.cartocdn.com/rastertiles/voyager_only_labels/${z}/${x}/${y}.png`;
-}
 
 // RainViewer radar tile. Color scheme 2 = Universal Blue, options 1_1 =
 // smoothed + snow visible.
@@ -77,8 +62,36 @@ async function fetchPng(url) {
 
 // RainViewer returns a small (~1.3 KB) "Zoom Level Not Supported"
 // placeholder PNG with HTTP 200 for unsupported zoom/area combos.
-// Treat any radar tile under this threshold as empty (transparent).
+// Size alone cannot identify it: a real tile holding only a shower or two is
+// just as small, and dropping those showed a dry map to people in the rain.
+// The placeholder is grey text, while any shower contains rain or snow colours
+// with a channel spread of 24 or more, so small tiles are judged by colour.
 const RADAR_PLACEHOLDER_MAX_BYTES = 1500;
+const RADAR_MIN_COLOR_SPREAD = 24;
+
+async function isRadarPlaceholder(buf) {
+  if (buf.length > RADAR_PLACEHOLDER_MAX_BYTES) return false;
+  const px = await sharp(buf).ensureAlpha().raw().toBuffer();
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] === 0) continue;
+    const spread = Math.max(px[i], px[i + 1], px[i + 2]) -
+                   Math.min(px[i], px[i + 1], px[i + 2]);
+    if (spread >= RADAR_MIN_COLOR_SPREAD) return false;
+  }
+  return true;
+}
+
+// A missing radar tile must not be drawn as "no rain", so retry once and then
+// let the error fail the whole request (the watch shows RADAR UNAVAILABLE).
+const RADAR_RETRY_MS = 300;
+async function fetchRadarTile(url) {
+  try {
+    return await fetchPng(url);
+  } catch (e) {
+    await new Promise((resolve) => setTimeout(resolve, RADAR_RETRY_MS));
+    return fetchPng(url);
+  }
+}
 
 // Quantize an RGBA buffer (length = w*h*4) to Pebble 8-bit, returning a
 // Buffer of length w*h. Each output byte = 0b11RRGGBB (R/G/B 2 bits each).
@@ -112,93 +125,6 @@ async function stitchAndCrop(placedTiles, canvasW, canvasH, bg, cropX, cropY, cr
     .toBuffer();
 }
 
-// Build the OUT_W × OUT_H basemap layer at BASE_ZOOM, centered on the
-// user's exact lat/lon. Fetches a 3×3 tile window so the user's pixel is
-// always at least TILE_SIZE pixels from any edge of the canvas.
-async function makeBaseLayer(lon, lat, log) {
-  const t = lonLatToTileXY(lon, lat, BASE_ZOOM);
-  // 3×3 window: center tile = floor(t.x), floor(t.y).
-  const cx = Math.floor(t.x);
-  const cy = Math.floor(t.y);
-  const txTL = cx - 1;
-  const tyTL = cy - 1;
-  const fracX = t.x - txTL; // 1..2
-  const fracY = t.y - tyTL;
-
-  const placed = [];
-  await Promise.all((function () {
-    const ps = [];
-    for (let dy = 0; dy < 3; dy++) {
-      for (let dx = 0; dx < 3; dx++) {
-        const xi = txTL + dx;
-        const yi = tyTL + dy;
-        ps.push(
-          fetchPng(basemapUrl(BASE_ZOOM, xi, yi))
-            .then((b) => {
-              placed.push({ buf: b, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-              if (log) log('base ok', { xi, yi, len: b.length });
-            })
-            .catch((e) => {
-              placed.push({ buf: null, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-              if (log) log('base FAIL', { xi, yi, err: String(e && e.message || e) });
-            }),
-        );
-      }
-    }
-    return ps;
-  })());
-
-  const userPxX = Math.round(TILE_SIZE * fracX);
-  const userPxY = Math.round(TILE_SIZE * fracY);
-  const cropX = Math.max(0, Math.min(3 * TILE_SIZE - OUT_W, userPxX - OUT_W / 2));
-  const cropY = Math.max(0, Math.min(3 * TILE_SIZE - OUT_H, userPxY - OUT_H / 2));
-  return stitchAndCrop(placed, 3 * TILE_SIZE, 3 * TILE_SIZE, BASE_BG,
-                       cropX, cropY, OUT_W, OUT_H);
-}
-
-// Build the OUT_W × OUT_H label overlay (transparent background) aligned
-// to the same window as makeBaseLayer. Composited on top of everything so
-// city/road labels remain legible even under heavy radar precipitation.
-async function makeLabelsLayer(lon, lat, log) {
-  const t = lonLatToTileXY(lon, lat, BASE_ZOOM);
-  const cx = Math.floor(t.x);
-  const cy = Math.floor(t.y);
-  const txTL = cx - 1;
-  const tyTL = cy - 1;
-  const fracX = t.x - txTL;
-  const fracY = t.y - tyTL;
-
-  const placed = [];
-  await Promise.all((function () {
-    const ps = [];
-    for (let dy = 0; dy < 3; dy++) {
-      for (let dx = 0; dx < 3; dx++) {
-        const xi = txTL + dx;
-        const yi = tyTL + dy;
-        ps.push(
-          fetchPng(labelsUrl(BASE_ZOOM, xi, yi))
-            .then((b) => {
-              placed.push({ buf: b, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-              if (log) log('lbl ok', { xi, yi, len: b.length });
-            })
-            .catch((e) => {
-              placed.push({ buf: null, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-              if (log) log('lbl FAIL', { xi, yi, err: String(e && e.message || e) });
-            }),
-        );
-      }
-    }
-    return ps;
-  })());
-
-  const userPxX = Math.round(TILE_SIZE * fracX);
-  const userPxY = Math.round(TILE_SIZE * fracY);
-  const cropX = Math.max(0, Math.min(3 * TILE_SIZE - OUT_W, userPxX - OUT_W / 2));
-  const cropY = Math.max(0, Math.min(3 * TILE_SIZE - OUT_H, userPxY - OUT_H / 2));
-  return stitchAndCrop(placed, 3 * TILE_SIZE, 3 * TILE_SIZE, TRANSPARENT_BG,
-                       cropX, cropY, OUT_W, OUT_H);
-}
-
 // Build the OUT_W × OUT_H radar overlay aligned to the same lat/lon
 // window as the basemap. Radar is sourced at RADAR_ZOOM and upscaled
 // RADAR_SCALE× with cubic resampling.
@@ -221,28 +147,26 @@ async function makeRadarLayer(idx, frame, lon, lat, log) {
   const tyBR = Math.floor((radCropY0 + radCropH) / TILE_SIZE);
   const tilesW = txBR - txTL + 1;
   const tilesH = tyBR - tyTL + 1;
+  const worldTiles = 1 << RADAR_ZOOM;
 
   const placed = [];
   await Promise.all((function () {
     const ps = [];
     for (let dy = 0; dy < tilesH; dy++) {
       for (let dx = 0; dx < tilesW; dx++) {
-        const xi = txTL + dx;
+        const xi = (((txTL + dx) % worldTiles) + worldTiles) % worldTiles;
         const yi = tyTL + dy;
+        if (yi < 0 || yi >= worldTiles) continue; // past the poles: no tile exists
         ps.push(
-          fetchPng(radarTileUrl(idx.host, frame.path, RADAR_ZOOM, xi, yi))
-            .then((b) => {
-              if (b.length <= RADAR_PLACEHOLDER_MAX_BYTES) {
-                placed.push({ buf: null, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-                if (log) log('rad placeholder', { xi, yi, len: b.length });
-              } else {
-                placed.push({ buf: b, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-                if (log) log('rad ok', { xi, yi, len: b.length });
-              }
+          fetchRadarTile(radarTileUrl(idx.host, frame.path, RADAR_ZOOM, xi, yi))
+            .then(async (b) => {
+              const empty = await isRadarPlaceholder(b);
+              placed.push({ buf: empty ? null : b, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
+              if (log) log(empty ? 'rad empty' : 'rad ok', { xi, yi, len: b.length });
             })
             .catch((e) => {
-              placed.push({ buf: null, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
               if (log) log('rad FAIL', { xi, yi, err: String(e && e.message || e) });
+              throw e;
             }),
         );
       }
@@ -313,19 +237,22 @@ module.exports = async (req, res) => {
     const frame = past[past.length - 1];
     log('rv frame', { time: frame.time });
 
-    const [baseCroppedRaw, radCropped, labelsCropped] = await Promise.all([
-      makeBaseLayer(lon, lat, log),
+    const center = lonLatToTileXY(lon, lat, BASE_ZOOM);
+    const [map, radCropped] = await Promise.all([
+      drawBasemap({
+        z: BASE_ZOOM,
+        originX: Math.round(center.x * TILE_SIZE - OUT_W / 2),
+        originY: Math.round(center.y * TILE_SIZE - OUT_H / 2),
+        w: OUT_W,
+        h: OUT_H,
+        log,
+      }),
       makeRadarLayer(idx, frame, lon, lat, log),
-      makeLabelsLayer(lon, lat, log),
     ]);
-    // Darken the basemap so map geometry is visually recessed behind the
-    // radar overlay and labels. brightness < 1.0 scales all channels down.
-    // 0.72 ≈ 28% darker — enough to read as "background" on the small screen
-    // without losing road/coastline detail.
-    const baseCropped = await sharp(baseCroppedRaw)
-      .modulate({ brightness: 0.72 })
-      .png()
-      .toBuffer();
+    const baseCropped = map.base;
+    const labelsCropped = map.labels;
+    // Don't let a CDN hold on to an image whose map is missing.
+    const cacheControl = map.complete ? 'public, max-age=300' : 'no-store';
 
     if (debug === '1') {
       res.setHeader('Content-Type', 'application/json');
@@ -350,7 +277,7 @@ module.exports = async (req, res) => {
     if (debug === 'composed') {
       const out = await sharp(baseCropped)
         .composite([
-          { input: radCropped, blend: 'over', opacity: 0.6 },
+          { input: radCropped, blend: 'over' },
           { input: labelsCropped, blend: 'over' },
         ])
         .png()
@@ -362,7 +289,7 @@ module.exports = async (req, res) => {
 
     const composedRgba = await sharp(baseCropped)
       .composite([
-        { input: radCropped, blend: 'over', opacity: 0.6 },
+        { input: radCropped, blend: 'over' },
         { input: labelsCropped, blend: 'over' },
       ])
       .ensureAlpha()
@@ -376,7 +303,7 @@ module.exports = async (req, res) => {
     if (req.query.format === 'base64') {
       res.setHeader('Content-Type', 'text/plain');
       res.setHeader('X-Radar-Time', String(frame.time));
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Cache-Control', cacheControl);
       res.status(200).send(pebbleBytes.toString('base64'));
       return;
     }
@@ -384,7 +311,7 @@ module.exports = async (req, res) => {
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Length', pebbleBytes.length);
     res.setHeader('X-Radar-Time', String(frame.time));
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Cache-Control', cacheControl);
     res.status(200).send(pebbleBytes);
   } catch (e) {
     console.error('radar error:', e);

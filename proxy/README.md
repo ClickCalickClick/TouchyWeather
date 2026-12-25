@@ -7,7 +7,7 @@ Serverless functions backing the watch app. Deployed to
 
 | Path | Method | Auth key | Purpose |
 |------|--------|----------|---------|
-| `/api/radar` | GET | `RADAR_SECRET` | Composited basemap + RainViewer radar, returned as Pebble pixels |
+| `/api/radar` | GET | `RADAR_SECRET` | OpenFreeMap background map + RainViewer radar, returned as Pebble pixels |
 | `/api/pollen` | GET | `RADAR_SECRET` | Google Pollen forecast, cached per ~11 km cell |
 | `/api/track` | POST | `RADAR_SECRET` | Anonymous active-user ping (writes aggregate counts) |
 | `/api/stats` | GET | **`STATS_SECRET`** | Private analytics dashboard (HTML or `?format=json`) |
@@ -47,6 +47,10 @@ https://touchyweather-radar-proxy.vercel.app/api/stats?key=<STATS_SECRET>
 ```
 
 Append `&format=json` for machine-readable output.
+
+## Tests
+
+`npm ci && npm test` runs the radar endpoint on synthetic tiles, without network access.
 
 ## Local dev
 

@@ -2,12 +2,19 @@
   "name": "touchyweather-radar-proxy",
   "version": "1.0.0",
   "private": true,
-  "description": "Vercel serverless proxy that fetches OSM/Carto basemap + RainViewer radar, composites them, and returns raw Pebble 8-bit pixel bytes for a 160x160 image.",
+  "description": "Vercel serverless proxy that draws an OpenStreetMap background map (OpenFreeMap tiles) under RainViewer radar and returns raw Pebble 8-bit pixel bytes for a 160x160 image.",
   "engines": {
     "node": ">=18"
   },
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
+    "@expo-google-fonts/inter": "0.4.3",
+    "@mapbox/vector-tile": "^1.3.1",
     "@vercel/kv": "^3.0.0",
+    "opentype.js": "^1.3.4",
+    "pbf": "^3.3.0",
     "sharp": "^0.33.0"
   }
 }
