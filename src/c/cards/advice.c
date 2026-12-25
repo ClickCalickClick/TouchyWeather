@@ -760,7 +760,11 @@ static AdviceTier prv_classify(const WeatherData *d) {
 
 // A disc with a background-coloured disc carved out of its upper right.
 // (icons.c's icon_draw_moon_small() draws a plain dot, not a crescent.)
-static void prv_draw_crescent(GContext *ctx, GPoint c, int size, GColor color) {
+// noinline: folding it into prv_draw_tier_icon costs RAM, because every other
+// case there is a tail call.
+static __attribute__((noinline)) void prv_draw_crescent(GContext *ctx, GPoint c,
+                                                        int size,
+                                                        GColor color) {
   int r = size * 3 / 8;
   graphics_context_set_fill_color(ctx, color);
   graphics_fill_circle(ctx, c, r);
