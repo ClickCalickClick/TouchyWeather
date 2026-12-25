@@ -23,8 +23,6 @@
 typedef struct {
   bool force_daytime_set;
   bool force_daytime;
-  bool force_hour_set;
-  int force_hour;
 } AdviceDebugContext;
 
 static AdviceDebugContext s_debug_ctx;
@@ -41,8 +39,6 @@ static const WeatherData *prv_effective_weather(const WeatherData *src,
                                                         : WIND_UNITS_MPH;
   s_debug_ctx.force_daytime_set = false;
   s_debug_ctx.force_daytime = false;
-  s_debug_ctx.force_hour_set = false;
-  s_debug_ctx.force_hour = 12;
 
   switch (TW_ADVICE_MATRIX_CASE) {
     case 1: // M01 stale packet
@@ -88,13 +84,11 @@ static const WeatherData *prv_effective_weather(const WeatherData *src,
       scratch->rain_alert_min = -1;
       scratch->feels_like = (scratch->units == UNITS_METRIC) ? 4 : 38;
       break;
-    case 9: // M09 late-night cool fallback
+    case 9: // M09 late-night cool -> pleasant, cool phrases
       scratch->valid = true;
       scratch->condition = COND_PARTLY_CLOUDY;
       scratch->rain_alert_min = -1;
       scratch->feels_like = (scratch->units == UNITS_METRIC) ? 12 : 53;
-      s_debug_ctx.force_hour_set = true;
-      s_debug_ctx.force_hour = 23;
       s_debug_ctx.force_daytime_set = true;
       s_debug_ctx.force_daytime = false;
       break;
@@ -121,8 +115,6 @@ static const WeatherData *prv_effective_weather(const WeatherData *src,
       scratch->humidity = 50;
       s_debug_ctx.force_daytime_set = true;
       s_debug_ctx.force_daytime = true;
-      s_debug_ctx.force_hour_set = true;
-      s_debug_ctx.force_hour = 13;
       break;
     case 12: // M12 bad air and muggy
       scratch->valid = true;
@@ -147,8 +139,6 @@ static const WeatherData *prv_effective_weather(const WeatherData *src,
       scratch->wind_speed = (scratch->units == UNITS_METRIC) ? 14 : 9;
       s_debug_ctx.force_daytime_set = true;
       s_debug_ctx.force_daytime = true;
-      s_debug_ctx.force_hour_set = true;
-      s_debug_ctx.force_hour = 13;
       break;
     case 14: // M14 pleasant nighttime mild
       scratch->valid = true;
@@ -162,8 +152,6 @@ static const WeatherData *prv_effective_weather(const WeatherData *src,
       scratch->wind_speed = (scratch->units == UNITS_METRIC) ? 12 : 7;
       s_debug_ctx.force_daytime_set = true;
       s_debug_ctx.force_daytime = false;
-      s_debug_ctx.force_hour_set = true;
-      s_debug_ctx.force_hour = 23;
       break;
     case 15: // M15 pleasant daytime cool
       scratch->valid = true;
@@ -177,8 +165,6 @@ static const WeatherData *prv_effective_weather(const WeatherData *src,
       scratch->wind_speed = (scratch->units == UNITS_METRIC) ? 12 : 7;
       s_debug_ctx.force_daytime_set = true;
       s_debug_ctx.force_daytime = true;
-      s_debug_ctx.force_hour_set = true;
-      s_debug_ctx.force_hour = 13;
       break;
     default:
       break;
@@ -216,6 +202,7 @@ typedef enum {
   ADV_HIGH_UV,
   ADV_BAD_AIR,
   ADV_MUGGY,
+  ADV_FOG,
   ADV_DATA_STALE,
   ADV_PLEASANT,
   ADV_TIER_COUNT,
@@ -263,11 +250,11 @@ static const char *const PHRASES_STORM[] = {
 };
 
 static const char *const PHRASES_RAIN_SOON[] = {
-  "Rain incoming. This is your last call for sunshine.",
+  "Rain incoming. This is your last call to stay dry.",
   "Rain's about to start. Head for cover soon.",
   "Wet weather inbound. Time to grab the jacket.",
   "Heads up, rain is close. Beat it indoors.",
-  "Pop-up shower in 15. The pavement will shine.",
+  "Shower inbound. The pavement will shine.",
   "Rain is on the way. Keep a hood handy.",
   "Window's closing. Move fast.",
   "Sky says hurry. Or get wet, your choice.",
@@ -276,12 +263,12 @@ static const char *const PHRASES_RAIN_SOON[] = {
 
 static const char *const PHRASES_RAIN_NOW[] = {
   "It is raining. Embrace the wet or escape it.",
-  "Active drizzle. Boots beat sneakers today.",
+  "Wet out there. Boots beat sneakers today.",
   "Currently wet outside. Plan for a slower trip.",
   "Sky's washing the world. Dodge it if you can.",
   "Slick streets. Slower steps.",
   "Wet phone risk: high. Pocket it safely.",
-  "It's pouring. Best to keep warm and stay dry.",
+  "It's wet out. Best to keep warm and stay dry.",
   // Short in characters is not the same as short in LINES: "Umbrellas" and
   // "mandatory." are each ~10 chars against a ~13-char line, so they refuse
   // to pair up and the phrase still wrapped to four. Shorter words, not just
@@ -299,7 +286,7 @@ static const char *const PHRASES_RAIN_COLD[] = {
   PHRASE("Wet plus cold today. Extra caution on sidewalks.",
          "Wet plus cold. Caution on sidewalks."),
   "Chilly rain mode. Waterproof layers pay off.",
-  "Cold rain and wind. Keep hands covered.",
+  "Cold rain out. Keep hands covered.",
   "Cold rain with an icy feel. Watch curbs.",
   PHRASE("Rain is cold enough to bite. Bundle and hood up.",
          "Rain cold enough to bite. Hood up."),
@@ -322,26 +309,29 @@ static const char *const PHRASES_SNOW[] = {
 static const char *const PHRASES_HOT[] = {
   "Hydrate or wilt. It is cooking out there.",
   "It is hot. The car will be hotter.",
-  "Heat advisory active. Better to stay inside today.",
+  "Serious heat out. Better to stay inside today.",
   "Sweat is the new accessory. Hydrate.",
   "Pavement is literally lava. Choose grass.",
   "Stay cool. Literally and figuratively.",
   "Heat wave conditions. Slow is fast today.",
-  "The sun is intense. Find some shade.",
   "Air conditioning will earn its keep today. Stay cool."
 };
 
+// ADV_COLD starts at 45F / 7C, well above freezing, so phrases that only hold
+// in a real freeze sit at the END of the pool and are cut off when it is milder
+// (prv_phrase_pool_for_tier). "Frost on everything" was reported at 49F.
+#define COLD_FREEZE_ONLY 4
 static const char *const PHRASES_COLD[] = {
-  "Toe-numbing cold. Cover your extremities.",
   "Layers are not a suggestion. Bundle up safely.",
   "It's cold. Your nose already knows the truth.",
-  "Very cold out. Hat now, thank yourself later.",
   "Winter said prove it. Wear heavy layers.",
+  "Keep hands warm and take your time outside.",
+  // Freezing only from here down.
+  "Toe-numbing cold. Cover your extremities.",
+  "Very cold out. Hat now, thank yourself later.",
   "Bone-cold outside. Hot bath waiting at home.",
-  "Wind chill bites. Two pairs of socks is wisdom.",
   PHRASE("Frost on everything. Plan extra driving time.",
-         "Frost on everything. Allow drive time."),
-  "Keep hands warm and take your time outside."
+         "Frost on everything. Allow drive time.")
 };
 
 static const char *const PHRASES_WIND[] = {
@@ -350,8 +340,6 @@ static const char *const PHRASES_WIND[] = {
   "Hair plans? Canceled. Lean into the wind.",
   "Strong gusts today. Keep your balance outdoors.",
   "Door-slam day. Hold the handle tightly.",
-  PHRASE("Wind makes mild cold feel completely arctic.",
-         "Wind makes mild cold feel arctic."),
   "Trash bag flight risk. Secure all outdoor items.",
   "Watch the trees. They'll tell on the wind.",
   "Crosswinds bite. Drive slower on highways."
@@ -400,50 +388,62 @@ static const char *const PHRASES_MUGGY[] = {
          "Feels heavier than the temp suggests.")
 };
 
+// In all three pleasant pools the phrases that praise the SKY sit at the end
+// and are cut off under full overcast, which is otherwise still ADV_PLEASANT.
+#define DAY_CLEAR_ONLY 3
 static const char *const PHRASES_PLEASANT_DAY[] = {
   "Just nice out. Go safely enjoy something.",
   "Boring weather. This is officially the good kind.",
   "Everything feels nicely balanced today. Enjoy it.",
   "If you head out, conditions are on your side.",
   "All systems fully go. Step boldly outside.",
+  "No weather blockers in sight. Plans are a go.",
+  // Clear or partly cloudy only from here down.
   PHRASE("Friendly sky above. Go be friendly right back.",
          "Friendly sky. Go be friendly back."),
   PHRASE("Picnic-grade conditions. Grab your basket and run.",
          "Picnic-grade day. Grab your basket."),
   PHRASE("The kind of day weather apps totally brag about.",
-         "The kind of day apps brag about."),
-  "No weather blockers in sight. Plans are a go."
+         "The kind of day apps brag about.")
 };
 
 // Night-safe pleasant set. Keep these neutral and avoid "go outside now"
 // directives that can be wrong late at night.
+#define NIGHT_CLEAR_ONLY 1
 static const char *const PHRASES_PLEASANT_NIGHT[] = {
-  PHRASE("Clear and quiet outside. Good night to wind down.",
-         "Clear and quiet. Good night to unwind."),
   PHRASE("Calm skies overhead. The evening looks settled.",
          "Calm skies. The evening looks settled."),
   "Night is steady and dry. Low drama weather.",
   "Quiet conditions. A restful evening fits well.",
   "Stable night weather. Nothing urgent outside.",
   "Skies are calm. A cozy plan wins tonight.",
-  "Clear late hours. No weather chaos in sight.",
   "Evening air is settled. Keep plans low-stress.",
   PHRASE("Night forecast is calm. Choose what feels comfortable.",
-         "Night is calm. Choose what feels good.")
+         "Night is calm. Choose what feels good."),
+  // Clear or partly cloudy only from here down.
+  PHRASE("Clear and quiet outside. Good night to wind down.",
+         "Clear and quiet. Good night to unwind.")
 };
 
-// Daytime but cool-safe pleasant set. Encourages layers instead of implying
+// Cool-safe pleasant set, day or night. Encourages layers instead of implying
 // it is universally ideal.
+#define COOL_CLEAR_ONLY 2
 static const char *const PHRASES_PLEASANT_COOL[] = {
-  "Clear but brisk. Bring a jacket if you head out.",
-  "Dry and cool today. Layers make it nicer.",
+  "Dry and cool out. Layers make it nicer.",
   "Steady sky, cooler air. Light jacket weather.",
   "Calm conditions with a chill. Dress for comfort.",
-  "Looks nice, feels cool. Add one extra layer.",
-  "Quiet weather, cooler temps. Easy layer day.",
-  "Sky is friendly, air is brisk. Plan accordingly.",
+  "Quiet weather, cooler temps. Easy layer call.",
   "Good visibility, cool feel. Keep sleeves handy.",
-  "Nothing severe, just cool. Jacket still smart."
+  "Nothing severe, just cool. Jacket still smart.",
+  // Clear or partly cloudy only from here down.
+  "Clear but brisk. Bring a jacket if you head out.",
+  "Sky is friendly, air is brisk. Plan accordingly."
+};
+
+static const char *const PHRASES_FOG[] = {
+  "Foggy out. Take it slow on the roads.",
+  "Low visibility. Leave a little extra time.",
+  "Fog has moved in. Lights on if you drive."
 };
 
 static const char *const PHRASES_DATA_STALE[] = {
@@ -477,6 +477,7 @@ static const AdviceTierDef TIERS[ADV_TIER_COUNT] = {
   [ADV_HIGH_UV]   = { "HIGH UV",   POOL(PHRASES_HIGH_UV) },
   [ADV_BAD_AIR]   = { "BAD AIR",   POOL(PHRASES_BAD_AIR) },
   [ADV_MUGGY]     = { "MUGGY",     POOL(PHRASES_MUGGY) },
+  [ADV_FOG]       = { "FOGGY",     POOL(PHRASES_FOG) },
   [ADV_DATA_STALE]= { "CHECK",     POOL(PHRASES_DATA_STALE) },
   [ADV_PLEASANT]  = { "NICE",      POOL(PHRASES_PLEASANT_DAY) },
 };
@@ -492,21 +493,6 @@ static const AdviceTierDef TIERS[ADV_TIER_COUNT] = {
 // body budget, leaving comfortable slack). Run is essentially free
 // (one pass of ~330 layout calculations on first card draw).
 static bool s_audited = false;
-
-static bool prv_now_local_hour(int *hour_out) {
-#if TW_ADVICE_MATRIX_CASE > 0
-  if (s_debug_ctx.force_hour_set) {
-    if (hour_out) *hour_out = s_debug_ctx.force_hour;
-    return true;
-  }
-#endif
-
-  time_t now = time(NULL);
-  struct tm *lt = localtime(&now);
-  if (!lt) return false;
-  if (hour_out) *hour_out = lt->tm_hour;
-  return true;
-}
 
 static bool prv_parse_12h_minutes(const char *s, int *minutes_out) {
   if (!s || !*s) return false;
@@ -586,7 +572,7 @@ static bool prv_is_chilly(const WeatherData *d) {
   return prv_normalized_feels_like(d) <= cool;
 }
 
-static bool prv_is_freezingish_rain(const WeatherData *d) {
+static bool prv_is_freezingish(const WeatherData *d) {
   const int freezeish = (d->units == UNITS_METRIC) ? 1 : 34;
   return prv_normalized_feels_like(d) <= freezeish;
 }
@@ -607,37 +593,39 @@ static int prv_clamp_int(int v, int lo, int hi) {
   return v;
 }
 
+#define COUNT(arr) ((int)(sizeof(arr) / sizeof((arr)[0])))
+
 static const char *const *prv_phrase_pool_for_tier(const WeatherData *d,
                                                     AdviceTier tier,
                                                     int *count_out) {
-  if (tier == ADV_RAIN_NOW && prv_is_freezingish_rain(d)) {
-    if (count_out) *count_out = (int)(sizeof(PHRASES_RAIN_COLD) /
-                                      sizeof(PHRASES_RAIN_COLD[0]));
-    return PHRASES_RAIN_COLD;
+  const char *const *pool = TIERS[tier].phrases;
+  int count = TIERS[tier].phrase_count;
+  const bool freezing = prv_is_freezingish(d);
+
+  if (tier == ADV_RAIN_NOW && freezing) {
+    pool = PHRASES_RAIN_COLD;
+    count = COUNT(PHRASES_RAIN_COLD);
+  } else if (tier == ADV_COLD && !freezing) {
+    count -= COLD_FREEZE_ONLY;
+  } else if (tier == ADV_PLEASANT) {
+    int clear_only = DAY_CLEAR_ONLY;
+    if (prv_is_chilly(d)) {
+      pool = PHRASES_PLEASANT_COOL;
+      count = COUNT(PHRASES_PLEASANT_COOL);
+      clear_only = COOL_CLEAR_ONLY;
+    } else if (!prv_is_daytime(d)) {
+      pool = PHRASES_PLEASANT_NIGHT;
+      count = COUNT(PHRASES_PLEASANT_NIGHT);
+      clear_only = NIGHT_CLEAR_ONLY;
+    }
+    if (d->condition == COND_CLOUDY) count -= clear_only;
   }
 
-  if (tier != ADV_PLEASANT) {
-    const AdviceTierDef *def = &TIERS[tier];
-    if (count_out) *count_out = def->phrase_count;
-    return def->phrases;
-  }
-
-  if (!prv_is_daytime(d)) {
-    if (count_out) *count_out = (int)(sizeof(PHRASES_PLEASANT_NIGHT) /
-                                      sizeof(PHRASES_PLEASANT_NIGHT[0]));
-    return PHRASES_PLEASANT_NIGHT;
-  }
-
-  if (prv_is_chilly(d)) {
-    if (count_out) *count_out = (int)(sizeof(PHRASES_PLEASANT_COOL) /
-                                      sizeof(PHRASES_PLEASANT_COOL[0]));
-    return PHRASES_PLEASANT_COOL;
-  }
-
-  if (count_out) *count_out = (int)(sizeof(PHRASES_PLEASANT_DAY) /
-                                    sizeof(PHRASES_PLEASANT_DAY[0]));
-  return PHRASES_PLEASANT_DAY;
+  *count_out = count;
+  return pool;
 }
+
+#undef COUNT
 
 static void prv_audit_phrases(GRect body_r) {
   // Measure in the font the quip is actually DRAWN in, or the audit means
@@ -707,9 +695,9 @@ static void prv_audit_phrases(GRect body_r) {
 //      (Precip wins over ambient stress so we do not advise "pleasant/windy"
 //       while active/near-term precipitation is the core risk.)
 //   3) Thermal stress
-//      - hot -> cold -> late-night cool fallback
+//      - hot -> cold (merely cool nights are pleasant, with the cool phrases)
 //   4) Exposure stress
-//      - high wind -> high UV (daytime only) -> bad air -> muggy
+//      - high wind -> high UV (daytime only) -> bad air -> muggy -> fog
 //   5) Fallback
 //      - pleasant
 static AdviceTier prv_classify(const WeatherData *d) {
@@ -733,11 +721,8 @@ static AdviceTier prv_classify(const WeatherData *d) {
   // clamps wind_units on receipt.
   static const uint8_t wind_alert_by_unit[3] = { 20, 32, 9 };
   int wind_alert_thresh = wind_alert_by_unit[d->wind_units];
-  int late_night_cool_thresh = metric ? 13 : 55;  // cool but not freezing
 
   bool daytime = prv_is_daytime(d);
-  int hour = 12;
-  bool have_hour = prv_now_local_hour(&hour);
 
   // Trigger map (documented booleans make tie-break behavior explicit).
   bool trig_storm = (d->condition == COND_STORM);
@@ -746,9 +731,6 @@ static AdviceTier prv_classify(const WeatherData *d) {
   bool trig_snow = (d->condition == COND_SNOW);
   bool trig_hot = (feels_like >= hot_thresh);
   bool trig_cold = (feels_like <= chilly_thresh);
-  bool trig_late_night_cool = (!daytime && have_hour &&
-                               (hour >= 22 || hour <= 5) &&
-                               feels_like <= late_night_cool_thresh);
   bool trig_wind = (wind_speed >= wind_alert_thresh);
   // High-UV trigger uses today's forecast peak (uv_max) rather than the
   // current UV. With current-UV semantics in `d->uv`, evaluating against
@@ -766,26 +748,33 @@ static AdviceTier prv_classify(const WeatherData *d) {
   if (trig_snow) return ADV_SNOW;
 
   if (trig_hot) return ADV_HOT;
-  if (trig_cold || trig_late_night_cool) return ADV_COLD;
+  if (trig_cold) return ADV_COLD;
 
   if (trig_wind) return ADV_WIND;
   if (trig_high_uv) return ADV_HIGH_UV;
   if (trig_bad_air) return ADV_BAD_AIR;
   if (trig_muggy) return ADV_MUGGY;
+  if (d->condition == COND_FOG) return ADV_FOG;
   return ADV_PLEASANT;
 }
 
 // Tier-appropriate header icon.
 static void prv_draw_tier_icon(GContext *ctx, GPoint c, int size,
-                               GColor color, AdviceTier tier) {
+                               GColor color, AdviceTier tier,
+                               WeatherCondition cond) {
   switch (tier) {
     case ADV_STORM:     icon_draw_lightning(ctx, c, size, color); break;
     case ADV_RAIN_SOON:
     case ADV_RAIN_NOW:  icon_draw_cloud_rain(ctx, c, size, color, color); break;
     case ADV_SNOW:      icon_draw_snow(ctx, c, size, color); break;
     case ADV_HOT:
-    case ADV_HIGH_UV:
-    case ADV_PLEASANT:  icon_draw_sun(ctx, c, size, color); break;
+    case ADV_HIGH_UV:   icon_draw_sun(ctx, c, size, color); break;
+    case ADV_FOG:       icon_draw_fog(ctx, c, size, color); break;
+    case ADV_PLEASANT:
+      // Agree with the Main card: no sun over an overcast sky.
+      if (cond == COND_CLOUDY) icon_draw_cloud(ctx, c, size, color);
+      else icon_draw_sun(ctx, c, size, color);
+      break;
     case ADV_COLD:      icon_draw_snow(ctx, c, size, color); break;
     case ADV_WIND:      icon_draw_wind(ctx, c, size, color); break;
     case ADV_BAD_AIR:   icon_draw_pulse(ctx, c, size, color); break;
@@ -839,7 +828,7 @@ static void prv_generate_tier_headline(AdviceTier tier, const WeatherData *d,
 #endif
       break;
     case ADV_RAIN_NOW:
-      if (prv_is_freezingish_rain(d)) {
+      if (prv_is_freezingish(d)) {
 #if defined(UI_SCREEN_SMALL_RECT) || defined(UI_SCREEN_SMALL_ROUND)
         snprintf(buf, buf_size, "COLD RAIN %d\xc2\xb0", temp);
 #else
@@ -891,6 +880,9 @@ static void prv_generate_tier_headline(AdviceTier tier, const WeatherData *d,
     case ADV_MUGGY:
       snprintf(buf, buf_size, "%d%% HUMIDITY", d->humidity);
       break;
+    case ADV_FOG:
+      snprintf(buf, buf_size, "FOGGY / %d\xc2\xb0", temp);
+      break;
     case ADV_DATA_STALE:
 #if defined(UI_SCREEN_SMALL_RECT) || defined(UI_SCREEN_SMALL_ROUND)
       snprintf(buf, buf_size, "DATA IS STALE");
@@ -903,7 +895,11 @@ static void prv_generate_tier_headline(AdviceTier tier, const WeatherData *d,
       if (!prv_is_daytime(d)) {
         snprintf(buf, buf_size, "NIGHT / %d\xc2\xb0", temp);
       } else {
-        snprintf(buf, buf_size, "%d\xc2\xb0 & CLEAR", temp);
+        // Name the sky the Main card shows; this said CLEAR for all of them.
+        // Kept short: the small classes have room for ~14 characters.
+        snprintf(buf, buf_size, "%d\xc2\xb0 & %s", temp,
+                 d->condition == COND_CLOUDY ? "CLOUDY"
+                 : d->condition == COND_PARTLY_CLOUDY ? "FAIR" : "CLEAR");
       }
       break;
   }
@@ -994,7 +990,7 @@ void card_advice_draw(GContext *ctx, GRect bounds) {
   int badge_total = badge_icon + badge_gap + bsize.w;
   int badge_x = bounds.origin.x + (W - badge_total) / 2;
   prv_draw_tier_icon(ctx, GPoint(badge_x + badge_icon/2, badge_y + 9),
-                     badge_icon, accent, tier);
+                     badge_icon, accent, tier, d->condition);
   graphics_context_set_text_color(ctx, accent);
   graphics_draw_text(ctx, def->label, badge_font,
       GRect(badge_x + badge_icon + badge_gap, badge_y, bsize.w + 4, 20),
@@ -1050,7 +1046,7 @@ void card_advice_draw(GContext *ctx, GRect bounds) {
   int head_floor = ox + UI_MARGIN_X;
   if (head_x < head_floor) head_x = head_floor;
   prv_draw_tier_icon(ctx, GPoint(head_x + head_icon / 2, head_y + head_h / 2),
-                     head_icon, accent, tier);
+                     head_icon, accent, tier, d->condition);
   graphics_context_set_text_color(ctx, accent);
   graphics_draw_text(ctx, headline_buf, head_font,
       GRect(head_x + head_icon + head_gap, head_y, hsize.w + 4, head_h),
