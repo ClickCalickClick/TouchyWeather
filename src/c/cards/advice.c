@@ -758,6 +758,16 @@ static AdviceTier prv_classify(const WeatherData *d) {
   return ADV_PLEASANT;
 }
 
+// A disc with a background-coloured disc carved out of its upper right.
+// (icons.c's icon_draw_moon_small() draws a plain dot, not a crescent.)
+static void prv_draw_crescent(GContext *ctx, GPoint c, int size, GColor color) {
+  int r = size * 3 / 8;
+  graphics_context_set_fill_color(ctx, color);
+  graphics_fill_circle(ctx, c, r);
+  graphics_context_set_fill_color(ctx, theme_bg());
+  graphics_fill_circle(ctx, GPoint(c.x + r / 2, c.y - r / 3), r * 4 / 5);
+}
+
 // Tier-appropriate header icon.
 static void prv_draw_tier_icon(GContext *ctx, GPoint c, int size,
                                GColor color, AdviceTier tier,
@@ -774,7 +784,7 @@ static void prv_draw_tier_icon(GContext *ctx, GPoint c, int size,
       // Agree with the Main card: no sun over an overcast sky, or at night.
       // Same daytime test as the "NIGHT / 61" headline, so the two match.
       if (d->condition == COND_CLOUDY) icon_draw_cloud(ctx, c, size, color);
-      else if (!prv_is_daytime(d)) icon_draw_moon_small(ctx, c, size, color);
+      else if (!prv_is_daytime(d)) prv_draw_crescent(ctx, c, size, color);
       else icon_draw_sun(ctx, c, size, color);
       break;
     case ADV_COLD:      icon_draw_snow(ctx, c, size, color); break;
