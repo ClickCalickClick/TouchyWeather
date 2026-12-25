@@ -95,8 +95,9 @@ void card_main_draw(GContext *ctx, GRect bounds) {
 
   // --- Big Mode (Stage B): simplified "fewer, bigger elements" main card. ---
   // Condition icon + a huge centered temperature + one hi/lo line (↑high ↓low).
-  // Location, FEELS and the wind/humidity split row are dropped for legibility
-  // (FEELS is on the Advice card; wind lives in the 6 Hours detail). The arrows
+  // FEELS and the wind/humidity split row are dropped for legibility (FEELS is
+  // on the Advice card; wind lives in the 6 Hours detail). The location name is
+  // drawn only when the user turned "Show location" on. The arrows
   // carry the hi-vs-lo meaning since the accent colors collapse to fg in Big
   // Mode. Returns early, so the entire Normal layout below is untouched and
   // Big-OFF stays pixel-identical.
@@ -124,6 +125,33 @@ void card_main_draw(GContext *ctx, GRect bounds) {
 #else  // UI_SCREEN_LARGE_ROUND
     icon_size = 68; icon_y = 34; temp_y = 100; hilo_y = 168;
 #endif
+    // Read before the location branch below shrinks the icon: the hi/lo line is
+    // sized for the screen class, not for whatever the icon has left.
+    const bool large_hilo = icon_size >= 60;
+    // Location name (Clay "Show location", default OFF). Only the icon gives way
+    // for it; the temperature, hi/lo and pill stay put, so the numbers Big Mode
+    // exists for are never smaller. The icon sizes leave room for PARTLY CLOUDY,
+    // whose sun reaches size/8 above the icon box.
+    if (d->show_location && d->location_name[0]) {
+      int loc_y, loc_w;
+#if defined(UI_SCREEN_SMALL_RECT)
+      loc_y = -5; loc_w = W - 2 * margin; icon_size = 26; icon_y = 23;
+#elif defined(UI_SCREEN_SMALL_ROUND)
+      loc_y = 7;  icon_size = 26; icon_y = 35;
+      // Chord-clamped at the 18px label's ink band, so a long name ellipsizes
+      // at the glass edge instead of running under the bezel.
+      loc_w = ui_band_w(bounds, loc_y + 7, 11);
+#elif defined(UI_SCREEN_LARGE_RECT)
+      loc_y = 2;  loc_w = W - 2 * margin; icon_size = 46; icon_y = 33;
+#else  // UI_SCREEN_LARGE_ROUND
+      loc_y = 18; loc_w = 140; icon_size = 56; icon_y = 50;
+#endif
+      graphics_context_set_text_color(ctx, theme_fg());
+      graphics_draw_text(ctx, d->location_name, ui_font_label(),
+                         GRect(ox + (W - loc_w) / 2, loc_y, loc_w, 22),
+                         GTextOverflowModeTrailingEllipsis,
+                         GTextAlignmentCenter, NULL);
+    }
     // Condition icon, centered near the top.
     icon_draw_condition_animated(ctx, GPoint(ox + W / 2, icon_y + icon_size / 2),
                                  icon_size, d->condition, anim_get_frame());
@@ -144,7 +172,7 @@ void card_main_draw(GContext *ctx, GRect bounds) {
         GRect(0, 0, W, 40), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
     GSize lo_sz = graphics_text_layout_get_content_size(lo_buf, hilo_font,
         GRect(0, 0, W, 40), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
-    int arrow = (icon_size >= 60) ? 16 : 12;
+    int arrow = large_hilo ? 16 : 12;
 #if defined(UI_SCREEN_SMALL_RECT) || defined(UI_SCREEN_SMALL_ROUND)
     // #79 — the arrow's ink ends ~1px short of the digit box (its arms reach
     // arrow/2 plus half of a 3px stroke), so at 24_BOLD in Big Mode the glyphs
@@ -155,7 +183,7 @@ void card_main_draw(GContext *ctx, GRect bounds) {
     int ag = 4;          // arrow -> its number
 #endif
     int group_gap = 16;  // high group -> low group
-    int th = (icon_size >= 60) ? 34 : 28;  // hi/lo text box height
+    int th = large_hilo ? 34 : 28;  // hi/lo text box height
     // The unit letter. Big Mode drops the wind row, and that row carries the
     // app's ONLY "MPH"/"KMH" string (see the Normal layout below) — so before
     // this there was no way to tell Fahrenheit from Celsius ANYWHERE in the
