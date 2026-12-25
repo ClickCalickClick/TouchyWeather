@@ -32,7 +32,7 @@
 //
 // All draw X coords prefixed by bounds.origin.x so the card slides
 // correctly during nav transitions (Phase 11 lesson).
-
+#if defined(TW_RADAR_SUPPORTED)
 #define RADAR_CHUNK_SIZE 1500
 
 typedef enum {
@@ -268,3 +268,21 @@ void card_radar_draw(GContext *ctx, GRect bounds) {
                         anim_get_frame());
   }
 }
+
+#else  // !TW_RADAR_SUPPORTED
+
+// The small screens never show this card (settings.c forces it off), but it
+// stays registered so card indexes match on every platform. Empty bodies keep
+// ~1.5 KB of code that cannot run there out of the app's RAM, which basalt
+// needs for a full-size inbox (see prv_msg_open in comm.c).
+void card_radar_draw(GContext *ctx, GRect bounds) { (void)ctx; (void)bounds; }
+void card_radar_receive_chunk(int chunk_idx, int chunk_total,
+                              const uint8_t *data, int data_len,
+                              int w, int h, uint32_t ts) {
+  (void)chunk_idx; (void)chunk_total; (void)data; (void)data_len;
+  (void)w; (void)h; (void)ts;
+}
+void card_radar_receive_status(int status) { (void)status; }
+void card_radar_force_refresh(void) {}
+
+#endif  // TW_RADAR_SUPPORTED
