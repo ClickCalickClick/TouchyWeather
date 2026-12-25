@@ -167,8 +167,8 @@ one feature, so they stay here permanently.
   **51.0, 9.0**. Confirmed 2026-08-01: the API at those coords matched a live capture exactly
   (71°F, feels 66, hi/lo 74/59, wind 7mph N). Consequences: every live-data screenshot in this repo
   shows German weather; a card can look empty (0% POP all day there) while your real location is
-  rainy; and it is *not* the `37.7749,-122.4194` San Francisco fallback at `index.js`, which only
-  fires when the lookup raises. **To capture real local data, set the Clay "Location override"
+  rainy. When the lookup raises, `index.js` uses the last position the phone reported
+  (`localStorage.lastKnownCoords`) and fetches nothing if there is none. **To capture real local data, set the Clay "Location override"
   (`lat,lon`, stored as `localStorage.locationOverride`) — the app reads it before geolocation.**
   Do not confuse this with `CAPTURE_MODE`, which serves a fully synthetic payload.
 * **PKJS edits need `pebble build` to ship.** Editing `src/pkjs/*.js` alone does nothing.

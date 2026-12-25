@@ -831,6 +831,19 @@ function maybeInitialFetch() {
   locateAndFetch();
 }
 
+// The last position the phone actually reported (never an override), kept for
+// when location is refused or times out.
+function rememberCoords(lat, lon) {
+  localStorage.setItem('lastKnownCoords', lat + ',' + lon);
+}
+
+function lastKnownCoords() {
+  var parts = (localStorage.getItem('lastKnownCoords') || '').split(',');
+  var lat = parseFloat(parts[0]);
+  var lon = parseFloat(parts[1]);
+  return (isNaN(lat) || isNaN(lon)) ? null : { lat: lat, lon: lon };
+}
+
 // The "lat,lon" from Settings, or null when it is empty or not coordinates.
 // A town name ("Davenport, IA") used to be sent on as NaN,NaN, which the
 // forecast server rejects on every fetch until the setting is cleared.
@@ -862,11 +875,22 @@ function locateAndFetch() {
   }
   navigator.geolocation.getCurrentPosition(
     function(pos) {
+      rememberCoords(pos.coords.latitude, pos.coords.longitude);
       fetchWeather(pos.coords.latitude, pos.coords.longitude);
     },
     function(err) {
-      console.log('geo err: ' + err.message + ' — using fallback');
-      fetchWeather(37.7749, -122.4194);
+      // Refused or unavailable. Use the last real fix if there is one; never
+      // a made-up place, which would show another city's weather as local.
+      // Without one, send nothing: the watch keeps its last reading (with its
+      // age) or says it has no data yet.
+      var last = lastKnownCoords();
+      if (last) {
+        console.log('geo err: ' + err.message + ' — using last known location');
+        fetchWeather(last.lat, last.lon);
+      } else {
+        console.log('geo err: ' + err.message + ' — no known location, not fetching');
+        fetchDone();
+      }
     },
     { timeout: 15000, maximumAge: 600000 }
   );

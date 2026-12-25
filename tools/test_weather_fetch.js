@@ -40,7 +40,8 @@ function forecast() {
   };
 }
 
-// opts: servers {name: HANG | HTTP status}, storage, nacks (weather sends to refuse)
+// opts: servers {name: HANG | HTTP status}, storage, nacks (weather sends to refuse),
+// noLocation (the phone refuses or cannot find its position)
 function launch(opts) {
   let now = START;
   let timers = [];
@@ -111,8 +112,9 @@ function launch(opts) {
       setItem: (k, v) => { storage[k] = String(v); },
       removeItem: (k) => { delete storage[k]; }
     },
-    navigator: { geolocation: { getCurrentPosition: (ok) =>
-      later(() => ok({ coords: { latitude: 41.52, longitude: -90.57 } }), 100) } },
+    navigator: { geolocation: { getCurrentPosition: (ok, fail) =>
+      later(() => (opts.noLocation ? fail({ message: 'denied' }) :
+        ok({ coords: { latitude: 41.52, longitude: -90.57 } })), 100) } },
     module: { exports: {} },
     require: (name) => {
       if (name === './secrets' || name === './secrets.js') return {};
@@ -202,6 +204,17 @@ check('fetched a minute ago, no refetch', r, r.weather.length === 0);
 r = launch({ servers: { forecast: HANG } });
 check('forecast server never answers: nothing sent', r,
   r.weather.length === 0 && r.storage.lastFetchAt === undefined);
+
+r = launch({});
+check('phone position is remembered', r, r.storage.lastKnownCoords === '41.52,-90.57');
+
+r = launch({ noLocation: true, storage: { lastKnownCoords: '41.52,-90.57' } });
+check('location refused: last known position is used', r,
+  within(r, 2000) && r.forecastUrls[0].indexOf('latitude=41.52&longitude=-90.57') > 0);
+
+r = launch({ noLocation: true });
+check('location refused, none known: nothing fetched', r,
+  r.weather.length === 0 && r.forecastUrls.length === 0 && r.storage.lastFetchAt === undefined);
 
 console.log(failed ? failed + ' failed' : 'all passed');
 process.exit(failed ? 1 : 0);
