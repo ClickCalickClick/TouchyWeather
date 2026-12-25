@@ -326,20 +326,42 @@ function computeGoldenHour(date, lat, lng, utcOffsetSec) {
 var lastLat = null;
 var lastLon = null;
 
-function xhr(url, cb) {
+var XHR_TIMEOUT_MS = 15000;
+// City name and air quality are extras: the forecast waits this long for them
+// and then goes without. Must leave room inside the watch's 10s cold-start wait
+// (COLD_START_TIMEOUT_MS in refresh_sheet.c).
+var OPTIONAL_TIMEOUT_MS = 5000;
+
+// GET JSON. `cb` runs exactly once. The limit is our own timer because the
+// Pebble phone app ignores XMLHttpRequest.timeout and never fires ontimeout
+// for it, so a server that stops answering would otherwise hold the fetch
+// open for as long as the phone's network stack cares to wait.
+function xhr(url, cb, timeoutMs) {
   var req = new XMLHttpRequest();
+  var timer = null;
+  var settled = false;
+  function finish(err, data) {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    cb(err, data);
+  }
   req.open('GET', url, true);
-  req.timeout = 15000;
   req.onload = function() {
-    if (req.status >= 200 && req.status < 300) {
-      try { cb(null, JSON.parse(req.responseText)); }
-      catch (e) { cb(e); }
-    } else {
-      cb(new Error('HTTP ' + req.status));
+    if (req.status < 200 || req.status >= 300) {
+      finish(new Error('HTTP ' + req.status));
+      return;
     }
+    var data;
+    try { data = JSON.parse(req.responseText); }
+    catch (e) { finish(e); return; }
+    finish(null, data);
   };
-  req.onerror = function() { cb(new Error('xhr error')); };
-  req.ontimeout = function() { cb(new Error('xhr timeout')); };
+  req.onerror = function() { finish(new Error('xhr error')); };
+  timer = setTimeout(function() {
+    finish(new Error('xhr timeout'));
+    try { req.abort(); } catch (e) { /* already given up on it */ }
+  }, timeoutMs || XHR_TIMEOUT_MS);
   req.send();
 }
 
@@ -382,7 +404,7 @@ function reverseGeocode(lat, lon, done) {
       name = localStorage.getItem('lastLocationName') || '';
     }
     done(name);
-  });
+  }, OPTIONAL_TIMEOUT_MS);
 }
 
 // ---------------------------------------------------------------------------
@@ -513,13 +535,25 @@ function fetchWeather(lat, lon) {
     '&hourly=pm2_5,pm10&past_hours=12&forecast_hours=1' +
     '&timezone=auto';
 
-  // Resolve the city name first (best-effort), then fetch weather so the
-  // name can ride along in the same AppMessage. reverseGeocode always
-  // calls back with a string, so a geocode failure never blocks weather.
-  reverseGeocode(lat, lon, function(locName) {
-  xhr(fc, function(err, data) {
-    if (err) { console.log('forecast err: ' + err.message); fetchDone(); return; }
-    xhr(aq, function(_e2, aqd) {
+  // All three requests run side by side, and the message goes out once each
+  // has answered or given up. They used to run one after another, with the city
+  // name first, so a name server that stopped answering meant no weather at all.
+  var waiting = 3;
+  var locName = '';
+  var forecastErr = null;
+  var data = null;
+  var aqd = null;
+  reverseGeocode(lat, lon, function(name) { locName = name; answered(); });
+  xhr(fc, function(err, body) { forecastErr = err; data = body; answered(); });
+  xhr(aq, function(_e2, body) { aqd = body; answered(); }, OPTIONAL_TIMEOUT_MS);
+
+  function answered() {
+      if (--waiting > 0) return;
+      if (forecastErr) {
+        console.log('forecast err: ' + forecastErr.message);
+        fetchDone();
+        return;
+      }
       var msg = {};
       msg.LocationName = (locName || '').substring(0, 31);
       var gotPollenFromOpenMeteo = false;
@@ -715,7 +749,7 @@ function fetchWeather(lat, lon) {
         fetchDone();
         return;
       }
-      Pebble.sendAppMessage(msg,
+      sendWithRetry(msg, SEND_TRIES,
         function() {
           console.log('weather sent');
           // Successful round-trip: record freshness for the `ready` gate.
@@ -731,8 +765,20 @@ function fetchWeather(lat, lon) {
           fetchDone();
         }
       );
-    });
-  });
+  }
+}
+
+// The watch refuses a message that arrives while it is busy with another one.
+// Dropping the forecast for that left the old reading up until the next open.
+var SEND_TRIES = 3;
+var SEND_RETRY_MS = 1500;
+
+function sendWithRetry(msg, tries, onSent, onFail) {
+  Pebble.sendAppMessage(msg, onSent, function(e) {
+    if (tries <= 1) { onFail(e); return; }
+    setTimeout(function() {
+      sendWithRetry(msg, tries - 1, onSent, onFail);
+    }, SEND_RETRY_MS);
   });
 }
 
@@ -744,20 +790,45 @@ function fetchWeather(lat, lon) {
 // by freshness — it's the fail-safe for wiped watch storage, manual refresh
 // and background wakeups (min bg interval 30min > gate, never starved).
 var FETCH_FRESH_MS = 15 * 60 * 1000;      // matches comm.c threshold_secs
-var FETCH_IN_FLIGHT_MS = 20000;           // xhr timeout is 15s; self-heals
+var FETCH_IN_FLIGHT_MS = 20000;           // XHR_TIMEOUT_MS is 15s; self-heals
 var fetchStartedAt = 0;
 
 function fetchDone() { fetchStartedAt = 0; }
 
+// The launch fetch gives the watch's own request (750ms after it opens) the
+// first go, because that request also says whether the watch shows 12 or 24-hour
+// time, which is baked into the message. Fetching sooner can now finish before
+// it is sent, and the watch then never sends it.
+var READY_FETCH_DELAY_MS = 1000;
+
+function scheduleInitialFetch() {
+  setTimeout(maybeInitialFetch, READY_FETCH_DELAY_MS);
+}
+
 function maybeInitialFetch() {
   var last = parseInt(localStorage.getItem('lastFetchAt') || '0', 10);
   var age = Date.now() - last;
-  if (last > 0 && age < FETCH_FRESH_MS) {
+  // A negative age means the phone's clock was ahead when that was stamped.
+  // Counting it as fresh would stop fetching until the clock caught up.
+  if (last > 0 && age >= 0 && age < FETCH_FRESH_MS) {
     console.log('ready: last fetch ' + Math.round(age / 1000) +
                 's ago, skipping');
     return;
   }
   locateAndFetch();
+}
+
+// The "lat,lon" from Settings, or null when it is empty or not coordinates.
+// A town name ("Davenport, IA") used to be sent on as NaN,NaN, which the
+// forecast server rejects on every fetch until the setting is cleared.
+function overrideCoords() {
+  var parts = (localStorage.getItem('locationOverride') || '').split(',');
+  if (parts.length !== 2) return null;
+  var lat = parseFloat(parts[0]);
+  var lon = parseFloat(parts[1]);
+  // NaN fails both comparisons.
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return null;
+  return { lat: lat, lon: lon };
 }
 
 function locateAndFetch() {
@@ -771,13 +842,10 @@ function locateAndFetch() {
     fetchWeather(CAPTURE_LAT, CAPTURE_LON);
     return;
   }
-  var override = localStorage.getItem('locationOverride');
+  var override = overrideCoords();
   if (override) {
-    var parts = override.split(',');
-    if (parts.length === 2) {
-      fetchWeather(parseFloat(parts[0]), parseFloat(parts[1]));
-      return;
-    }
+    fetchWeather(override.lat, override.lon);
+    return;
   }
   navigator.geolocation.getCurrentPosition(
     function(pos) {
@@ -1093,10 +1161,10 @@ Pebble.addEventListener('ready', function() {
   if (interval !== null) {
     console.log('Re-syncing BackgroundUpdateInterval=' + interval + ' to watch');
     Pebble.sendAppMessage({ BackgroundUpdateInterval: interval },
-      function() { maybeInitialFetch(); },
-      function() { maybeInitialFetch(); });
+      function() { scheduleInitialFetch(); },
+      function() { scheduleInitialFetch(); });
   } else {
-    maybeInitialFetch();
+    scheduleInitialFetch();
   }
 });
 
