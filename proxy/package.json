@@ -6,6 +6,9 @@
   "engines": {
     "node": ">=18"
   },
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "@vercel/kv": "^3.0.0",
     "sharp": "^0.33.0"

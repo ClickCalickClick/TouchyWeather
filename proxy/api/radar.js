@@ -77,8 +77,65 @@ async function fetchPng(url) {
 
 // RainViewer returns a small (~1.3 KB) "Zoom Level Not Supported"
 // placeholder PNG with HTTP 200 for unsupported zoom/area combos.
-// Treat any radar tile under this threshold as empty (transparent).
+// Size alone cannot identify it: a real tile holding only a shower or two is
+// just as small, and dropping those showed a dry map to people in the rain.
+// The placeholder is grey text, while any shower contains rain or snow colours
+// with a channel spread of 24 or more, so small tiles are judged by colour.
 const RADAR_PLACEHOLDER_MAX_BYTES = 1500;
+const RADAR_MIN_COLOR_SPREAD = 24;
+
+async function isRadarPlaceholder(buf) {
+  if (buf.length > RADAR_PLACEHOLDER_MAX_BYTES) return false;
+  const px = await sharp(buf).ensureAlpha().raw().toBuffer();
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] === 0) continue;
+    const spread = Math.max(px[i], px[i + 1], px[i + 2]) -
+                   Math.min(px[i], px[i + 1], px[i + 2]);
+    if (spread >= RADAR_MIN_COLOR_SPREAD) return false;
+  }
+  return true;
+}
+
+// A missing radar tile must not be drawn as "no rain", so retry once and then
+// let the error fail the whole request (the watch shows RADAR UNAVAILABLE).
+const RADAR_RETRY_MS = 300;
+async function fetchRadarTile(url) {
+  try {
+    return await fetchPng(url);
+  } catch (e) {
+    await new Promise((resolve) => setTimeout(resolve, RADAR_RETRY_MS));
+    return fetchPng(url);
+  }
+}
+
+// Darken the basemap so map geometry is visually recessed behind the radar
+// overlay and labels, and give water its own shade.
+//
+// Pebble has four levels per channel, and after darkening Voyager's land and
+// water both quantize to #AAAAAA, which erased every coast, lake and river.
+// Water is therefore painted #555555: neutral, so it cannot be mistaken for
+// rain. Voyager's water is the only thing on the map that is bluer than it is
+// red; its land and roads are warm or neutral.
+const BASE_BRIGHTNESS = 0.72;
+const WATER_MIN_BLUE_OVER_RED = 6;
+const WATER_LEVEL = 0x55;
+
+async function styleBasemap(basePng) {
+  const src = await sharp(basePng).ensureAlpha().raw().toBuffer();
+  const { data, info } = await sharp(basePng)
+    .modulate({ brightness: BASE_BRIGHTNESS })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  for (let i = 0; i < data.length; i += 4) {
+    if (src[i + 2] - src[i] >= WATER_MIN_BLUE_OVER_RED) {
+      data[i] = data[i + 1] = data[i + 2] = WATER_LEVEL;
+    }
+  }
+  return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } })
+    .png()
+    .toBuffer();
+}
 
 // Quantize an RGBA buffer (length = w*h*4) to Pebble 8-bit, returning a
 // Buffer of length w*h. Each output byte = 0b11RRGGBB (R/G/B 2 bits each).
@@ -221,28 +278,26 @@ async function makeRadarLayer(idx, frame, lon, lat, log) {
   const tyBR = Math.floor((radCropY0 + radCropH) / TILE_SIZE);
   const tilesW = txBR - txTL + 1;
   const tilesH = tyBR - tyTL + 1;
+  const worldTiles = 1 << RADAR_ZOOM;
 
   const placed = [];
   await Promise.all((function () {
     const ps = [];
     for (let dy = 0; dy < tilesH; dy++) {
       for (let dx = 0; dx < tilesW; dx++) {
-        const xi = txTL + dx;
+        const xi = (((txTL + dx) % worldTiles) + worldTiles) % worldTiles;
         const yi = tyTL + dy;
+        if (yi < 0 || yi >= worldTiles) continue; // past the poles: no tile exists
         ps.push(
-          fetchPng(radarTileUrl(idx.host, frame.path, RADAR_ZOOM, xi, yi))
-            .then((b) => {
-              if (b.length <= RADAR_PLACEHOLDER_MAX_BYTES) {
-                placed.push({ buf: null, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-                if (log) log('rad placeholder', { xi, yi, len: b.length });
-              } else {
-                placed.push({ buf: b, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
-                if (log) log('rad ok', { xi, yi, len: b.length });
-              }
+          fetchRadarTile(radarTileUrl(idx.host, frame.path, RADAR_ZOOM, xi, yi))
+            .then(async (b) => {
+              const empty = await isRadarPlaceholder(b);
+              placed.push({ buf: empty ? null : b, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
+              if (log) log(empty ? 'rad empty' : 'rad ok', { xi, yi, len: b.length });
             })
             .catch((e) => {
-              placed.push({ buf: null, left: dx * TILE_SIZE, top: dy * TILE_SIZE });
               if (log) log('rad FAIL', { xi, yi, err: String(e && e.message || e) });
+              throw e;
             }),
         );
       }
@@ -318,14 +373,7 @@ module.exports = async (req, res) => {
       makeRadarLayer(idx, frame, lon, lat, log),
       makeLabelsLayer(lon, lat, log),
     ]);
-    // Darken the basemap so map geometry is visually recessed behind the
-    // radar overlay and labels. brightness < 1.0 scales all channels down.
-    // 0.72 ≈ 28% darker — enough to read as "background" on the small screen
-    // without losing road/coastline detail.
-    const baseCropped = await sharp(baseCroppedRaw)
-      .modulate({ brightness: 0.72 })
-      .png()
-      .toBuffer();
+    const baseCropped = await styleBasemap(baseCroppedRaw);
 
     if (debug === '1') {
       res.setHeader('Content-Type', 'application/json');
