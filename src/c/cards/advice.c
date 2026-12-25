@@ -761,7 +761,7 @@ static AdviceTier prv_classify(const WeatherData *d) {
 // Tier-appropriate header icon.
 static void prv_draw_tier_icon(GContext *ctx, GPoint c, int size,
                                GColor color, AdviceTier tier,
-                               WeatherCondition cond) {
+                               const WeatherData *d) {
   switch (tier) {
     case ADV_STORM:     icon_draw_lightning(ctx, c, size, color); break;
     case ADV_RAIN_SOON:
@@ -771,8 +771,10 @@ static void prv_draw_tier_icon(GContext *ctx, GPoint c, int size,
     case ADV_HIGH_UV:   icon_draw_sun(ctx, c, size, color); break;
     case ADV_FOG:       icon_draw_fog(ctx, c, size, color); break;
     case ADV_PLEASANT:
-      // Agree with the Main card: no sun over an overcast sky.
-      if (cond == COND_CLOUDY) icon_draw_cloud(ctx, c, size, color);
+      // Agree with the Main card: no sun over an overcast sky, or at night.
+      // Same daytime test as the "NIGHT / 61" headline, so the two match.
+      if (d->condition == COND_CLOUDY) icon_draw_cloud(ctx, c, size, color);
+      else if (!prv_is_daytime(d)) icon_draw_moon_small(ctx, c, size, color);
       else icon_draw_sun(ctx, c, size, color);
       break;
     case ADV_COLD:      icon_draw_snow(ctx, c, size, color); break;
@@ -990,7 +992,7 @@ void card_advice_draw(GContext *ctx, GRect bounds) {
   int badge_total = badge_icon + badge_gap + bsize.w;
   int badge_x = bounds.origin.x + (W - badge_total) / 2;
   prv_draw_tier_icon(ctx, GPoint(badge_x + badge_icon/2, badge_y + 9),
-                     badge_icon, accent, tier, d->condition);
+                     badge_icon, accent, tier, d);
   graphics_context_set_text_color(ctx, accent);
   graphics_draw_text(ctx, def->label, badge_font,
       GRect(badge_x + badge_icon + badge_gap, badge_y, bsize.w + 4, 20),
@@ -1046,7 +1048,7 @@ void card_advice_draw(GContext *ctx, GRect bounds) {
   int head_floor = ox + UI_MARGIN_X;
   if (head_x < head_floor) head_x = head_floor;
   prv_draw_tier_icon(ctx, GPoint(head_x + head_icon / 2, head_y + head_h / 2),
-                     head_icon, accent, tier, d->condition);
+                     head_icon, accent, tier, d);
   graphics_context_set_text_color(ctx, accent);
   graphics_draw_text(ctx, headline_buf, head_font,
       GRect(head_x + head_icon + head_gap, head_y, hsize.w + 4, head_h),
