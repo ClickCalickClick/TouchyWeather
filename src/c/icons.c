@@ -60,6 +60,17 @@ void icon_draw_sun(GContext *ctx, GPoint c, int size, GColor color) {
   }
 }
 
+// Crescent for the night conditions: a disc with a background-coloured disc
+// carved out of its upper right. Needs a theme_bg() backdrop, which every
+// condition icon has.
+static void prv_draw_crescent(GContext *ctx, GPoint c, int size, GColor color) {
+  int r = size * 3 / 8;
+  graphics_context_set_fill_color(ctx, color);
+  graphics_fill_circle(ctx, c, r);
+  graphics_context_set_fill_color(ctx, theme_bg());
+  graphics_fill_circle(ctx, GPoint(c.x + r / 2, c.y - r / 3), r * 4 / 5);
+}
+
 void icon_draw_cloud(GContext *ctx, GPoint c, int size, GColor color) {
   // A cloud built from 3 overlapping circles + bottom flat strip.
   int r1 = size * 5 / 16;       // big middle bump
@@ -159,6 +170,7 @@ void icon_draw_fog(GContext *ctx, GPoint c, int size, GColor color) {
 //
 //     sunny    solid disc
 //     partly   solid disc + hollow cloud
+//     night    crescent in place of the disc
 //     cloudy   hollow cloud
 //     rain     hollow cloud + vertical ticks
 //     snow     hollow cloud + dots
@@ -204,12 +216,20 @@ static void prv_bw_condition(GContext *ctx, GPoint c, int size,
       graphics_context_set_fill_color(ctx, fg);
       graphics_fill_circle(ctx, c, r - 1);
       break;
+    case COND_CLEAR_NIGHT:
+      prv_draw_crescent(ctx, c, size, fg);
+      break;
     case COND_PARTLY_CLOUDY:
+    case COND_PARTLY_CLOUDY_NIGHT:
       // Solid cloud here, hollow for CLOUDY: at 3/4 scale the carve is too
       // small to read as an outline, and disc+solid vs outline-only is a
       // stronger pair than two near-identical outlines anyway.
-      graphics_context_set_fill_color(ctx, fg);
-      graphics_fill_circle(ctx, GPoint(c.x - r / 2, c.y - r / 2), r / 2 + 1);
+      if (cond == COND_PARTLY_CLOUDY) {
+        graphics_context_set_fill_color(ctx, fg);
+        graphics_fill_circle(ctx, GPoint(c.x - r / 2, c.y - r / 2), r / 2 + 1);
+      } else {
+        prv_draw_crescent(ctx, GPoint(c.x - r / 2, c.y - r / 2), size * 3 / 4, fg);
+      }
       prv_bw_cloud(ctx, GPoint(c.x + size / 8, c.y + size / 8),
                    cw * 3 / 4, ch * 3 / 4, false, fg);
       break;
@@ -265,8 +285,16 @@ void icon_draw_condition(GContext *ctx, GPoint c, int size,
   switch (cond) {
     case COND_SUNNY:
       icon_draw_sun(ctx, c, size, ICON_SUN_COLOR); break;
-    case COND_PARTLY_CLOUDY: {
-      icon_draw_sun(ctx, GPoint(c.x - size/4, c.y - size/4), size*3/4, ICON_SUN_COLOR);
+    case COND_CLEAR_NIGHT:
+      prv_draw_crescent(ctx, c, size, ICON_SUN_COLOR); break;
+    case COND_PARTLY_CLOUDY:
+    case COND_PARTLY_CLOUDY_NIGHT: {
+      GPoint pc = GPoint(c.x - size/4, c.y - size/4);
+      if (cond == COND_PARTLY_CLOUDY) {
+        icon_draw_sun(ctx, pc, size*3/4, ICON_SUN_COLOR);
+      } else {
+        prv_draw_crescent(ctx, pc, size*3/4, ICON_SUN_COLOR);
+      }
       icon_draw_cloud(ctx, GPoint(c.x + size/6, c.y + size/8), size*3/4, ICON_CLOUD_COLOR);
       break;
     }
@@ -658,6 +686,11 @@ void icon_draw_condition_animated(GContext *ctx, GPoint c, int size,
   switch (cond) {
     case COND_SUNNY:
       icon_draw_sun_rotating(ctx, c, size, ICON_SUN_COLOR, frame); break;
+    case COND_CLEAR_NIGHT:
+    case COND_PARTLY_CLOUDY_NIGHT:
+      // No rays to turn, so the whole static glyph takes the cloud's bob. One
+      // call instead of a second copy of the layout: code size is app RAM here.
+      icon_draw_condition(ctx, GPoint(c.x, c.y + by), size, cond); break;
     case COND_PARTLY_CLOUDY: {
       icon_draw_sun_rotating(ctx, GPoint(c.x - size/4, c.y - size/4),
                              size*3/4, ICON_SUN_COLOR, frame);

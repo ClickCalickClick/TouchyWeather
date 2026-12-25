@@ -40,6 +40,8 @@ static GColor cond_accent(WeatherCondition cond) {
   switch (cond) {
     case COND_SUNNY:
     case COND_PARTLY_CLOUDY:
+    case COND_CLEAR_NIGHT:
+    case COND_PARTLY_CLOUDY_NIGHT:
       return theme_accent_orange();
     case COND_RAIN:
     case COND_SNOW:

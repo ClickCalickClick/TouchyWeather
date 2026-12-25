@@ -58,7 +58,8 @@ var clay = new Clay(clayConfig, clayCustomFn, { autoHandleEvents: false });
 clay.registerComponent(require('./cardorder'));
 
 var COND = {
-  SUNNY: 0, PARTLY_CLOUDY: 1, CLOUDY: 2, RAIN: 3, SNOW: 4, STORM: 5, FOG: 6
+  SUNNY: 0, PARTLY_CLOUDY: 1, CLOUDY: 2, RAIN: 3, SNOW: 4, STORM: 5, FOG: 6,
+  CLEAR_NIGHT: 7, PARTLY_CLOUDY_NIGHT: 8
 };
 
 // Map Open-Meteo WMO weather codes to our internal enum.
@@ -73,6 +74,17 @@ function mapWeatherCode(code) {
   if (code >= 85 && code <= 86) return COND.SNOW;
   if (code >= 95 && code <= 99) return COND.STORM;
   return COND.PARTLY_CLOUDY;
+}
+
+// Swap the two conditions drawn with a sun for their moon twins after dark.
+// `isDay` is Open-Meteo's is_day (1 day, 0 night), computed for the forecast
+// location, so it stays right under a LocationOverride in another timezone.
+// Missing or null counts as day, which is the icon the app always drew.
+function nightCond(cond, isDay) {
+  if (isDay !== 0) return cond;
+  if (cond === COND.SUNNY) return COND.CLEAR_NIGHT;
+  if (cond === COND.PARTLY_CLOUDY) return COND.PARTLY_CLOUDY_NIGHT;
+  return cond;
 }
 
 function degToCompass(deg) {
@@ -496,8 +508,8 @@ function fetchWeather(lat, lon) {
 
   var fc = 'https://api.open-meteo.com/v1/forecast' +
     '?latitude=' + lat + '&longitude=' + lon +
-    '&current=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,weather_code,wind_speed_10m,wind_direction_10m,uv_index' +
-    '&hourly=temperature_2m,weather_code,precipitation_probability,wind_speed_10m,wind_direction_10m,precipitation,uv_index' +
+    '&current=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m,uv_index' +
+    '&hourly=temperature_2m,weather_code,is_day,precipitation_probability,wind_speed_10m,wind_direction_10m,precipitation,uv_index' +
     '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max' +
     '&temperature_unit=' + tempUnit +
     '&wind_speed_unit=' + windUnit +
@@ -532,7 +544,7 @@ function fetchWeather(lat, lon) {
         msg.ShowLocation = getShowLocation() ? 1 : 0;
         msg.Wind = Math.round(cur.wind_speed_10m);
         msg.WindDir = degToCompass(cur.wind_direction_10m || 0);
-        msg.Condition = mapWeatherCode(cur.weather_code);
+        msg.Condition = nightCond(mapWeatherCode(cur.weather_code), cur.is_day);
         if (daily.temperature_2m_max && daily.temperature_2m_max.length) {
           msg.High = Math.round(daily.temperature_2m_max[0]);
           msg.Low = Math.round(daily.temperature_2m_min[0]);
@@ -612,6 +624,7 @@ function fetchWeather(lat, lon) {
         // Phase 10A: Next 6 Hours (offsets +1h..+6h from current hour).
         var temps = hourly.temperature_2m || [];
         var codes = hourly.weather_code || [];
+        var hIsDay = hourly.is_day || [];
         var hWind  = hourly.wind_speed_10m || [];
         var hWdir  = hourly.wind_direction_10m || [];
         var hPrcp  = hourly.precipitation || [];
@@ -643,7 +656,7 @@ function fetchWeather(lat, lon) {
           }
           msg['Hour' + hi + 'Label'] = hourLabel;
           msg['Hour' + hi + 'Temp']  = Math.round(temps[idx] || 0);
-          msg['Hour' + hi + 'Cond']  = mapWeatherCode(codes[idx] || 0);
+          msg['Hour' + hi + 'Cond']  = nightCond(mapWeatherCode(codes[idx] || 0), hIsDay[idx]);
           msg['Hour' + hi + 'Pop']   = Math.round(p[idx] || 0);
           // Wind speed in selected unit (mph/kmh), rounded to integer.
           msg['Hour' + hi + 'Wind']    = Math.round(hWind[idx] || 0);
