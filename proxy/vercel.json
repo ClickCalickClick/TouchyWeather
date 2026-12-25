@@ -2,6 +2,7 @@
   "version": 2,
   "functions": {
     "api/radar.js": {
+      "includeFiles": "fonts/**",
       "memory": 512,
       "maxDuration": 10
     },

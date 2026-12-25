@@ -230,7 +230,7 @@ It's meant to feel like your weather app has opinions.
 ## Where the data comes from
 
 - **Forecast & air quality** — [Open-Meteo](https://open-meteo.com)
-- **Radar** — [RainViewer](https://www.rainviewer.com), fetched and re-encoded for the watch by a small Vercel proxy in [proxy/](proxy/)
+- **Radar** — [RainViewer](https://www.rainviewer.com), fetched and re-encoded for the watch by a small Vercel proxy in [proxy/](proxy/), drawn over a map from [OpenFreeMap](https://openfreemap.org) © [OpenMapTiles](https://openmaptiles.org), data from [OpenStreetMap](https://www.openstreetmap.org/copyright)
 - **Location name** — BigDataCloud reverse geocoding
 - **Pollen** — Open-Meteo CAMS in Europe, a proxied Google Pollen lookup elsewhere
 

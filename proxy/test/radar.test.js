@@ -3,10 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const sharp = require('sharp');
+const Protobuf = require('pbf');
 const radar = require('../api/radar.js');
 
-const LAND = [251, 248, 243, 255];
-const WATER = [213, 232, 235, 255];
 const CLEAR = [0, 0, 0, 0];
 const RAIN = [0, 163, 224, 255]; // Universal Blue, 20 dBZ
 
@@ -24,8 +23,61 @@ const N = 128;
 const LON = (40.5 / N) * 360 - 180;
 const LAT = (Math.atan(Math.sinh(Math.PI * (1 - (2 * 45.5) / N))) * 180) / Math.PI;
 
-async function render({ base, rad, radStatus = 200, lon = LON }) {
-  const clear = await tile(() => CLEAR);
+// Minimal vector tile encoder. Coordinates are 0..4096 across the tile.
+const zigzag = (n) => (n << 1) ^ (n >> 31);
+function vectorTile(layers) {
+  const pbf = new Protobuf();
+  for (const [name, features] of Object.entries(layers)) {
+    pbf.writeMessage(3, () => {
+      const keys = [];
+      const values = [];
+      pbf.writeVarintField(15, 2);
+      pbf.writeStringField(1, name);
+      for (const { type, points, props } of features) {
+        const tags = [];
+        for (const [k, v] of Object.entries(props)) {
+          tags.push(keys.push(k) - 1, values.push(v) - 1);
+        }
+        const geometry = [];
+        let [cx, cy] = [0, 0];
+        points.forEach(([x, y], n) => {
+          if (n === 0) geometry.push(9);
+          if (n === 1) geometry.push(((points.length - 1) << 3) | 2);
+          geometry.push(zigzag(x - cx), zigzag(y - cy));
+          [cx, cy] = [x, y];
+        });
+        if (type === 3) geometry.push(15);
+        pbf.writeMessage(2, () => {
+          pbf.writePackedVarint(2, tags);
+          pbf.writeVarintField(3, type);
+          pbf.writePackedVarint(4, geometry);
+        });
+      }
+      keys.forEach((k) => pbf.writeStringField(3, k));
+      values.forEach((v) => pbf.writeMessage(4, () => {
+        if (typeof v === 'string') pbf.writeStringField(1, v);
+        else pbf.writeVarintField(4, v);
+      }));
+    });
+  }
+  return Buffer.from(pbf.finish());
+}
+
+// Every map tile is the same: water on its right half, a motorway across it and
+// a city with the given name. The rendered window is centred on a tile corner,
+// so it shows the outer 80 px of four of them.
+function mapTile(name = 'Springfield') {
+  return vectorTile({
+    water: [{ type: 3, props: { class: 'lake' },
+      points: [[2048, 0], [4096, 0], [4096, 4096], [2048, 4096]] }],
+    transportation: [{ type: 2, props: { class: 'motorway' },
+      points: [[0, 1000], [4096, 1000]] }],
+    place: [{ type: 1, props: { class: 'city', rank: 1, name }, points: [[640, 400]] }],
+  });
+}
+const EMPTY_MAP = vectorTile({});
+
+async function render({ map = EMPTY_MAP, mapStatus = 200, rad, radStatus = 200, lon = LON }) {
   const urls = [];
   const realFetch = global.fetch;
   global.fetch = async (url) => {
@@ -35,14 +87,20 @@ async function render({ base, rad, radStatus = 200, lon = LON }) {
         host: 'https://rad.test', radar: { past: [{ time: 1, path: '/v2/radar/1' }] },
       }));
     }
+    if (url === 'https://tiles.openfreemap.org/planet') {
+      return new Response(JSON.stringify({ tiles: ['https://map.test/{z}/{x}/{y}.pbf'] }));
+    }
+    if (url.startsWith('https://map.test')) {
+      return new Response(mapStatus === 200 ? map : 'no', { status: mapStatus });
+    }
     if (url.startsWith('https://rad.test')) {
       return new Response(radStatus === 200 ? rad : 'no', { status: radStatus });
     }
-    return new Response(url.includes('only_labels') ? clear : base);
+    throw new Error(`unexpected request: ${url}`);
   };
-  const out = { status: 0, body: null, urls };
+  const out = { status: 0, body: null, headers: {}, urls };
   const res = {
-    setHeader() {},
+    setHeader(name, value) { out.headers[name] = value; },
     status(code) { out.status = code; return this; },
     send(body) { out.body = body; },
   };
@@ -55,46 +113,71 @@ async function render({ base, rad, radStatus = 200, lon = LON }) {
 }
 
 const count = (buf, value) => buf.filter((v) => v === value).length;
-const GREY_LAND = 0b11101010;
-const GREY_WATER = 0b11010101;
+const at = (buf, x, y) => buf[y * 160 + x];
+const LAND = 0b11101010;
+const WATER = 0b11010101;
+const ROAD = 0b11101001;
+const LABEL = 0b11000001;
 
-test('land and water stay distinguishable after Pebble quantization', async () => {
-  const { status, body } = await render({
-    base: await tile((x) => (x % 128 < 64 ? LAND : WATER)),
-    rad: await tile(() => CLEAR),
-  });
+let CLEAR_RADAR;
+test.before(async () => { CLEAR_RADAR = await tile(() => CLEAR); });
+
+test('land, water, roads and names are drawn in their own Pebble colours', async () => {
+  const { status, body, headers } = await render({ map: mapTile(), rad: CLEAR_RADAR });
   assert.strictEqual(status, 200);
   assert.strictEqual(body.length, 160 * 160);
-  assert.ok(count(body, GREY_LAND) > 8000);
-  assert.ok(count(body, GREY_WATER) > 8000);
+  assert.ok(count(body, LAND) > 5000);
+  assert.ok(count(body, WATER) > 5000);
+  assert.ok(count(body, ROAD) > 100);
+  assert.ok(count(body, LABEL) > 50);
+  assert.strictEqual(headers['Cache-Control'], 'public, max-age=300');
+});
+
+test('a name the font cannot draw is left out', async () => {
+  const { status, body } = await render({ map: mapTile('東京'), rad: CLEAR_RADAR });
+  assert.strictEqual(status, 200);
+  assert.strictEqual(count(body, LABEL), 0);
+});
+
+test('a missing map still shows the radar, but is not cached', async () => {
+  const { status, body, headers } = await render({
+    mapStatus: 503, rad: await tile(() => RAIN),
+  });
+  assert.strictEqual(status, 200);
+  assert.notStrictEqual(at(body, 80, 80), LAND);
+  assert.notStrictEqual(at(body, 20, 20), LAND);
+  assert.strictEqual(headers['Cache-Control'], 'no-store');
 });
 
 test('a lone shower in a small tile is drawn', async () => {
   const rad = await tile((x, y) => (Math.hypot(x - 128, y - 128) < 6 ? RAIN : CLEAR));
   assert.ok(rad.length <= 1500, `tile is ${rad.length} bytes`);
-  const { status, body } = await render({ base: await tile(() => LAND), rad });
+  const { status, body } = await render({ rad });
   assert.strictEqual(status, 200);
-  assert.ok(body.length - count(body, GREY_LAND) > 1000);
+  assert.notStrictEqual(at(body, 80, 80), LAND);
+  assert.strictEqual(at(body, 10, 80), LAND);
 });
 
 test('a grey placeholder tile is not drawn', async () => {
   const rad = await tile((x, y) => (y > 120 && y < 136 && x % 8 < 4 ? [90, 90, 90, 255] : CLEAR));
   assert.ok(rad.length <= 1500, `tile is ${rad.length} bytes`);
-  const { status, body } = await render({ base: await tile(() => LAND), rad });
+  const { status, body } = await render({ rad });
   assert.strictEqual(status, 200);
-  assert.strictEqual(count(body, GREY_LAND), body.length);
+  assert.strictEqual(at(body, 80, 80), LAND);
 });
 
 test('a failed radar tile is an error, not a dry map', async () => {
-  const { status } = await render({ base: await tile(() => LAND), radStatus: 429 });
+  const { status } = await render({ radStatus: 429 });
   assert.strictEqual(status, 502);
 });
 
-test('radar tiles wrap at the antimeridian', async () => {
+test('tiles wrap at the antimeridian', async () => {
   const { status, urls } = await render({
-    base: await tile(() => LAND), rad: await tile(() => CLEAR), lon: 179.99,
+    map: mapTile(), rad: CLEAR_RADAR, lon: 179.99,
   });
   assert.strictEqual(status, 200);
   const xs = urls.filter((u) => u.startsWith('https://rad.test')).map((u) => u.split('/')[8]);
   assert.deepStrictEqual([...new Set(xs)].sort(), ['0', '127']);
+  const mapXs = urls.filter((u) => u.startsWith('https://map.test')).map((u) => u.split('/')[4]);
+  assert.deepStrictEqual([...new Set(mapXs)].sort(), ['0', '511']);
 });
